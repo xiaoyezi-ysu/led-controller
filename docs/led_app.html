@@ -142,7 +142,7 @@
 </head>
 <body>
     <div class="header">
-        <h1>LED Controller</h1>
+        <h1>LED Controller <span style="font-size:11px;color:#4CAF50;font-weight:normal;">v3 · 1226</span></h1>
         <div class="status-bar">
             <div class="status-dot" id="statusDot"></div>
             <span id="statusText">未连接</span>
@@ -603,8 +603,25 @@
                     log('发送: ' + tag + ' → ' + deviceId, 'sent');
                     highlightBtn(cmd);
                     if (['red', 'yellow', 'green', 'off'].includes(cmd)) armAckWait(cmd);
+                    if (cmd === 'adc-query') armAdcWait();
                 }
             });
+        }
+
+        // 下发读电压命令后显示"正在读取…"，6s 无回执给超时提示
+        function armAdcWait() {
+            const det = document.getElementById('batDetail');
+            if (!det) return;
+            det.textContent = '正在读取…（已下发 {"cmd":"adc"}）';
+            det.style.color = '#f9a825';
+            clearTimeout(adcWaitTimer);
+            adcWaitTimer = setTimeout(() => {
+                if (adcWaitTimer) {
+                    det.textContent = '读取超时 · 未见电压回执（检查上行链路）';
+                    det.style.color = '#f44336';
+                    adcWaitTimer = null;
+                }
+            }, 6000);
         }
 
         // 下发灯控命令后进入"等待回执"，6s 未见设备 ACK 给出诊断提示
@@ -736,18 +753,26 @@
             // ready 心跳也带 mv，顺带刷新大字电池读数（明细标注来源）
             if (a.mv !== undefined) {
                 const det = document.getElementById('batDetail');
-                if (det && !adcPollTimer) det.textContent = '来自 ready 心跳 · ' + now;
+                if (det && !adcPollTimer && !adcWaitTimer) {
+                    det.textContent = '来自 ready 心跳 · ' + now;
+                    det.style.color = '#888';
+                }
                 updateBatState(a, true);
             }
         }
 
         // ---- 电池电压显示 ----
         let adcPollTimer = null;
+        let adcWaitTimer = null;   // 单次"读取电压"等待回执超时定时器
         let adcMin = null, adcMax = null, adcCnt = 0;
         function updateBatState(a, fromReady) {
             const big = document.getElementById('batState');
             const det = document.getElementById('batDetail');
             if (!big) return;
+            if (!fromReady) {
+                clearTimeout(adcWaitTimer); adcWaitTimer = null;   // 收到真实 adc 回执，清等待态
+                if (det) det.style.color = '#888';
+            }
             const v = a.mv / 1000;
             // 单节锂电分档：≥4.0 满 / 3.7~4.0 良好 / 3.5~3.7 一般 / 3.3~3.5 偏低 / <3.3 低电量
             const color = v >= 4.00 ? '#4CAF50' : v >= 3.70 ? '#8BC34A'
