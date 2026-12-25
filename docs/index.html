@@ -325,6 +325,8 @@
         let lpPeriodSet = 30;      // 最后一次下发的睡眠时长（分钟），用于回执回显
         let lpCyclesSet = 0;       // 最后一次下发的循环次数（0 = 无限）
         let lastAck = null;        // 最近一次设备回执（用于"实际亮度"回显）
+        let ackTimer = null;       // 等待回执超时定时器
+        let pendingCmd = null;     // 当前等待回执的灯控命令
         const DEFAULT_DEVICES = [
             { name: '车牌', id: '898608961026C0241530', fixed: true },
             { name: 'PC13灯', id: '89860812192380777549', fixed: true },
@@ -448,7 +450,7 @@
             try {
                 client = mqtt.connect(BROKER, {
                     clientId: 'led_' + Math.random().toString(16).substr(2, 8),
-                    clean: true, connectTimeout: 8000, reconnectPeriod: 0
+                    clean: true, connectTimeout: 8000, reconnectPeriod: 3000
                 });
 
                 client.on('connect', () => {
@@ -457,25 +459,57 @@
                     log('已连接 MQTT', 'sent');
                     client.subscribe(SUB_TOPIC, { qos: 0 }, (err) => {
                         if (!err) log('已订阅 ' + SUB_TOPIC, 'sent');
+                        else {
+                            log('订阅失败: ' + err.message + '，3s 后重试', 'err');
+                            setTimeout(() => {
+                                if (isConnected && client) client.subscribe(SUB_TOPIC, { qos: 0 });
+                            }, 3000);
+                        }
                     });
                     document.getElementById('btnConnect').textContent = '断开';
                     document.getElementById('btnConnect').classList.add('disconnect');
                 });
 
+                client.on('reconnect', () => { log('连接中断，重连中...', 'time'); });
+
                 client.on('message', (topic, message) => {
-                    const raw = message.toString().trim();
+                    const raw = message.toString();
                     // 固件每 60s 做链路探活（+++ / AT+ENTM），这两个字节会被模组当透传
                     // 数据 publish 到上行主题 —— 是噪声，直接忽略
-                    if (raw === '+++' || raw === 'AT+ENTM') {
-                        log('忽略(探活噪声): ' + raw, 'time'); return;
-                    }
+                    const handleOne = (part) => {
+                        part = part.trim();
+                        if (!part) return;
+                        if (part === '+++' || part === 'AT+ENTM') {
+                            log('忽略(探活噪声): ' + part, 'time'); return;
+                        }
+                        if (part[0] !== '{') {
+                            log('忽略(非JSON): ' + part, 'time'); return;
+                        }
+                        try {
+                            const data = JSON.parse(part);
+                            log('收到: ' + JSON.stringify(data), 'recv');
+                            // 设备回执 {"cmd":"red","status":"ok","bright":64}
+                            // 判定放宽：status==='ok' 或含 ok（模组 AT 返回如 "\nconfig,lp,ok,0"）
+                            // 或已知回执 cmd（部分回执不带 status）
+                            const st = typeof data.status === 'string' ? data.status : '';
+                            const ackCmds = ['red','yellow','green','off','adc','v4g',
+                                'lp_cycle','lp_cycle_off','lp_cycle_done'];
+                            if (data.status === 'ok' || /ok/i.test(st) ||
+                                (ackCmds.includes(data.cmd) && data.cmd !== 'ready')) {
+                                clearTimeout(ackTimer); ackTimer = null;
+                                updateDeviceState(data);
+                            }
+                        } catch (e) {
+                            log('收到(无法解析): ' + part, 'recv');
+                        }
+                    };
+                    // 先尝试整帧解析（99% 回执是单条 JSON + 末尾换行，status 里可能含换行）
                     try {
-                        const data = JSON.parse(raw);
-                        log('收到: ' + JSON.stringify(data), 'recv');
-                        // 设备回执 {"cmd":"red","status":"ok","bright":64}
-                        if (data.status === 'ok') updateDeviceState(data);
+                        const whole = JSON.parse(raw.trim());
+                        handleOne(raw);
                     } catch (e) {
-                        log('收到: ' + raw, 'recv');
+                        // 拼包（心跳 + ACK 粘在一帧、或夹杂探活噪声）按行拆开逐条处理
+                        raw.split(/[\r\n]+/).forEach(handleOne);
                     }
                 });
 
@@ -559,8 +593,29 @@
             }
             client.publish(PUB_TOPIC + '/' + deviceId, msg, { qos: 0 }, (err) => {
                 if (err) log('发送失败: ' + err.message, 'err');
-                else { log('发送: ' + tag + ' → ' + deviceId, 'sent'); highlightBtn(cmd); }
+                else {
+                    log('发送: ' + tag + ' → ' + deviceId, 'sent');
+                    highlightBtn(cmd);
+                    if (['red', 'yellow', 'green', 'off'].includes(cmd)) armAckWait(cmd);
+                }
             });
+        }
+
+        // 下发灯控命令后进入"等待回执"，6s 未见设备 ACK 给出诊断提示
+        function armAckWait(cmd) {
+            const el = document.getElementById('devState');
+            if (!el) return;
+            pendingCmd = cmd;
+            const label = { red:'红灯', yellow:'黄灯', green:'绿灯', off:'关灯' }[cmd] || cmd;
+            el.textContent = '设备实际：等待回执…（已下发 ' + label + '）';
+            clearTimeout(ackTimer);
+            ackTimer = setTimeout(() => {
+                if (pendingCmd === cmd) {
+                    el.textContent = '设备实际：等待回执超时 · 未见 ' + label + ' 应答（检查上行链路）';
+                    log('等待回执超时：' + label + ' 6s 未见设备 ACK', 'err');
+                    pendingCmd = null;
+                }
+            }, 6000);
         }
 
         function highlightBtn(cmd) {
@@ -604,6 +659,7 @@
         // 设备回执 {"cmd":"red","status":"ok","bright":64} -> 回显"设备实际状态"
         // 这是"命令真的生效了"的凭据（固件在 LED_SetColor 之后才发这条）
         function updateDeviceState(a) {
+            pendingCmd = null;   // 收到设备回执，清除等待态
             const el = document.getElementById('devState');
             const isLp = (a.cmd === 'lp_cycle' || a.cmd === 'lp_cycle_off' ||
                           a.cmd === 'lp_cycle_done');
