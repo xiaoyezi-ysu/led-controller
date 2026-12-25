@@ -183,7 +183,10 @@
             </button>
         </div>
         <div id="devState" style="font-size:13px;color:#888;margin-top:12px;text-align:center;">
-            设备实际：等待回执…
+            设备实际：等待设备上线…
+        </div>
+        <div id="envState" style="font-size:12px;color:#888;margin-top:8px;text-align:center;line-height:1.7;">
+            等待 ready 心跳…
         </div>
     </div>
 
@@ -498,6 +501,9 @@
                                 (ackCmds.includes(data.cmd) && data.cmd !== 'ready')) {
                                 clearTimeout(ackTimer); ackTimer = null;
                                 updateDeviceState(data);
+                            } else if (data.cmd === 'ready') {
+                                // ready 心跳本身就是设备"在线/已就绪"的信号，不算等待回执超时
+                                updateReadyState(data);
                             }
                         } catch (e) {
                             log('收到(无法解析): ' + part, 'recv');
@@ -608,10 +614,12 @@
             pendingCmd = cmd;
             const label = { red:'红灯', yellow:'黄灯', green:'绿灯', off:'关灯' }[cmd] || cmd;
             el.textContent = '设备实际：等待回执…（已下发 ' + label + '）';
+            el.style.color = '#888';
             clearTimeout(ackTimer);
             ackTimer = setTimeout(() => {
                 if (pendingCmd === cmd) {
                     el.textContent = '设备实际：等待回执超时 · 未见 ' + label + ' 应答（检查上行链路）';
+                    el.style.color = '#f44336';
                     log('等待回执超时：' + label + ' 6s 未见设备 ACK', 'err');
                     pendingCmd = null;
                 }
@@ -671,6 +679,7 @@
                 const c = nameMap[a.cmd] || a.cmd;
                 el.textContent = '设备实际：' + c
                     + (!isLp && a.bright !== undefined ? '  亮度 ' + a.bright : '');
+                el.style.color = (a.cmd === 'off') ? '#888' : '#4CAF50';
             }
             // 低功耗周期回执 → 更新周期状态条（设备随后会关 4G 进 Stop，本页断线属正常）
             const ls = document.getElementById('lpState');
@@ -703,10 +712,39 @@
             if (a.cmd === 'adc' && a.mv !== undefined) updateBatState(a);
         }
 
+        // ready 心跳：设备在线即"已就绪"，并展示实时环境（sol 为 PA5 1/2 分压点，板端实际 = sol × 2）
+        function updateReadyState(a) {
+            const el = document.getElementById('devState');
+            const env = document.getElementById('envState');
+            const now = new Date().toLocaleTimeString('zh-CN', { hour12: false });
+            // 仅在没等待灯控 ACK 时把状态行刷成"已就绪"，避免覆盖"等待回执"
+            if (el && !pendingCmd) {
+                el.textContent = '设备已就绪 · 在线（心跳 ' + now + '）';
+                el.style.color = '#4CAF50';
+            }
+            if (env) {
+                const sol = (a.sol !== undefined) ? (a.sol * 2 / 1000).toFixed(3) + ' V' : '--';
+                const bat = (a.mv !== undefined) ? (a.mv / 1000).toFixed(3) + ' V' : '--';
+                const parts = [];
+                if (a.sol !== undefined) parts.push('光伏 ' + sol + ' <span style="color:#666">(sol×2)</span>');
+                if (a.gls !== undefined) parts.push('光敏 ' + a.gls + ' mV');
+                if (a.mag !== undefined) parts.push('|a| ' + a.mag);
+                if (a.mv !== undefined) parts.push('电池 ' + bat);
+                env.innerHTML = parts.join(' · ') || '设备已就绪';
+                env.style.color = '#aaa';
+            }
+            // ready 心跳也带 mv，顺带刷新大字电池读数（明细标注来源）
+            if (a.mv !== undefined) {
+                const det = document.getElementById('batDetail');
+                if (det && !adcPollTimer) det.textContent = '来自 ready 心跳 · ' + now;
+                updateBatState(a, true);
+            }
+        }
+
         // ---- 电池电压显示 ----
         let adcPollTimer = null;
         let adcMin = null, adcMax = null, adcCnt = 0;
-        function updateBatState(a) {
+        function updateBatState(a, fromReady) {
             const big = document.getElementById('batState');
             const det = document.getElementById('batDetail');
             if (!big) return;
@@ -716,6 +754,7 @@
                         : v >= 3.50 ? '#e0e0e0' : v >= 3.30 ? '#f9a825' : '#f44336';
             big.style.color = color;
             big.textContent = v.toFixed(3) + ' V';
+            if (fromReady) return;   // ready 心跳不带 adc_mv/raw/vdda，明细已由 updateReadyState 处理
             adcCnt++; adcMin = (adcMin === null || v < adcMin) ? v : adcMin;
             adcMax = (adcMax === null || v > adcMax) ? v : adcMax;
             let extra = '';
