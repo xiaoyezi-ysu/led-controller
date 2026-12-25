@@ -142,7 +142,7 @@
 </head>
 <body>
     <div class="header">
-        <h1>LED Controller <span style="font-size:11px;color:#4CAF50;font-weight:normal;">v3 · 1226</span></h1>
+        <h1>LED Controller <span style="font-size:11px;color:#4CAF50;font-weight:normal;">v4 · 1226</span></h1>
         <div class="status-bar">
             <div class="status-dot" id="statusDot"></div>
             <span id="statusText">未连接</span>
@@ -182,11 +182,11 @@
                 <span class="icon">⭕</span> 关闭
             </button>
         </div>
-        <div id="devState" style="font-size:13px;color:#888;margin-top:12px;text-align:center;">
-            设备实际：等待设备上线…
+        <div id="devState" style="font-size:13px;color:#f9a825;margin-top:12px;text-align:center;">
+            未连接服务器 · 请先点「连接」
         </div>
         <div id="envState" style="font-size:12px;color:#888;margin-top:8px;text-align:center;line-height:1.7;">
-            等待 ready 心跳…
+            连接后可查看实时电压与传感器
         </div>
     </div>
 
@@ -812,11 +812,29 @@
         function setStatus(state) {
             const dot = document.getElementById('statusDot');
             const text = document.getElementById('statusText');
+            const dev = document.getElementById('devState');
+            const env = document.getElementById('envState');
             dot.className = 'status-dot';
-            if (state === 'connected') { dot.classList.add('connected'); text.textContent = '已连接'; }
-            else if (state === 'connecting') { text.textContent = '连接中...'; }
-            else if (state === 'error') { dot.classList.add('error'); text.textContent = '连接错误'; }
-            else { text.textContent = '未连接'; }
+            if (state === 'connected') {
+                dot.classList.add('connected'); text.textContent = '已连接';
+                // 已连上 MQTT 服务器但未收到设备 ready 前，明确区分"服务器已连接"与"设备在线"
+                if (dev && !pendingCmd) {
+                    dev.textContent = '已连接服务器 · 等待设备 ready…';
+                    dev.style.color = '#888';
+                }
+            } else if (state === 'connecting') {
+                text.textContent = '连接中...';
+                if (dev) { dev.textContent = '正在连接服务器…'; dev.style.color = '#888'; }
+                if (env) env.textContent = '连接后可查看实时电压与传感器';
+            } else if (state === 'error') {
+                dot.classList.add('error'); text.textContent = '连接错误';
+                if (dev) { dev.textContent = '未连接服务器 · 连接错误，请点「连接」'; dev.style.color = '#f44336'; }
+                if (env) env.innerHTML = '';
+            } else {
+                text.textContent = '未连接';
+                if (dev) { dev.textContent = '未连接服务器 · 请先点「连接」'; dev.style.color = '#f9a825'; }
+                if (env) env.innerHTML = '连接后可查看实时电压与传感器';
+            }
         }
 
         function log(msg, cls) {
