@@ -683,11 +683,18 @@
 
         // 设备回执 {"cmd":"red","status":"ok","bright":64} -> 回显"设备实际状态"
         // 这是"命令真的生效了"的凭据（固件在 LED_SetColor 之后才发这条）
+        // 状态行文字颜色跟随当前点亮的灯色（红/黄/绿），关灯或未亮灯为就绪绿
+        const LED_STATE_COLOR = { red:'#ef5350', yellow:'#ffd54f', green:'#4CAF50' };
+        function stateColorByLed(c) { return LED_STATE_COLOR[c] || '#4CAF50'; }
+
         function updateDeviceState(a) {
             pendingCmd = null;   // 收到设备回执，清除等待态
             const el = document.getElementById('devState');
             const isLp = (a.cmd === 'lp_cycle' || a.cmd === 'lp_cycle_off' ||
                           a.cmd === 'lp_cycle_done');
+            // 用设备真实回执同步当前灯色（别人改过灯也能对上）
+            if (['red','yellow','green'].includes(a.cmd)) currentColor = a.cmd;
+            else if (a.cmd === 'off') currentColor = null;
             if (el) {
                 const nameMap = { red:'红灯', yellow:'黄灯', green:'绿灯',
                                   off:'已关灯', sleep:'休眠中', v4g:'4G 电源已切换',
@@ -696,7 +703,7 @@
                 const c = nameMap[a.cmd] || a.cmd;
                 el.textContent = '设备实际：' + c
                     + (!isLp && a.bright !== undefined ? '  亮度 ' + a.bright : '');
-                el.style.color = (a.cmd === 'off') ? '#888' : '#4CAF50';
+                el.style.color = (a.cmd === 'off') ? '#888' : stateColorByLed(a.cmd);
             }
             // 低功耗周期回执 → 更新周期状态条（设备随后会关 4G 进 Stop，本页断线属正常）
             const ls = document.getElementById('lpState');
@@ -737,7 +744,7 @@
             // 仅在没等待灯控 ACK 时把状态行刷成"已就绪"，避免覆盖"等待回执"
             if (el && !pendingCmd) {
                 el.textContent = '设备已就绪 · 在线（心跳 ' + now + '）';
-                el.style.color = '#4CAF50';
+                el.style.color = stateColorByLed(currentColor);
             }
             if (env) {
                 const sol = (a.sol !== undefined) ? (a.sol * 2 / 1000).toFixed(3) + ' V' : '--';
