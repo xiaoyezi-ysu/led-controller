@@ -142,7 +142,7 @@
 </head>
 <body>
     <div class="header">
-        <h1>LED Controller <span style="font-size:11px;color:#4CAF50;font-weight:normal;">v4 · 1226</span></h1>
+        <h1>LED Controller <span style="font-size:11px;color:#4CAF50;font-weight:normal;">v5 · 1226</span></h1>
         <div class="status-bar">
             <div class="status-dot" id="statusDot"></div>
             <span id="statusText">未连接</span>
@@ -330,6 +330,12 @@
         let lastAck = null;        // 最近一次设备回执（用于"实际亮度"回显）
         let ackTimer = null;       // 等待回执超时定时器
         let pendingCmd = null;     // 当前等待回执的灯控命令
+        let readyDevId = '';       // 最近一次 ready 心跳回报的设备号（用于核对设备身份）
+        function devTail(id) {     // 取设备号后四位，缺省显示 ----
+            const s = String(id || '').trim();
+            return s.length >= 4 ? s.slice(-4) : (s || '----');
+        }
+        function activeDevId() { return readyDevId || deviceId; }
         const DEFAULT_DEVICES = [
             { name: '车牌', id: '898608961026C0241530', fixed: true },
             { name: 'PC13灯', id: '89860812192380777549', fixed: true },
@@ -378,6 +384,7 @@
             if (devices[i]) {
                 document.getElementById('deviceId').value = devices[i].id;
                 deviceId = devices[i].id;
+                readyDevId = '';
                 log('已选择: ' + devices[i].name, 'time');
             }
         }
@@ -446,6 +453,7 @@
         function connect() {
             deviceId = document.getElementById('deviceId').value.trim();
             if (!deviceId) { log('请输入设备号', 'err'); return; }
+            readyDevId = '';
             localStorage.setItem('led_device_id', deviceId);
             log('连接中...', 'time');
             setStatus('connecting');
@@ -617,7 +625,8 @@
             clearTimeout(adcWaitTimer);
             adcWaitTimer = setTimeout(() => {
                 if (adcWaitTimer) {
-                    det.textContent = '读取超时 · 未见电压回执（检查上行链路）';
+                    det.textContent = '读取超时 · 未见电压回执（检查上行链路 · 设备 '
+                        + devTail(activeDevId()) + '）';
                     det.style.color = '#f44336';
                     adcWaitTimer = null;
                 }
@@ -635,9 +644,11 @@
             clearTimeout(ackTimer);
             ackTimer = setTimeout(() => {
                 if (pendingCmd === cmd) {
-                    el.textContent = '设备实际：等待回执超时 · 未见 ' + label + ' 应答（检查上行链路）';
+                    const tail = devTail(activeDevId());
+                    el.textContent = '设备实际：等待回执超时 · 未见 ' + label
+                        + ' 应答（检查上行链路 · 设备 ' + tail + '）';
                     el.style.color = '#f44336';
-                    log('等待回执超时：' + label + ' 6s 未见设备 ACK', 'err');
+                    log('等待回执超时：' + label + ' 6s 未见设备 ACK（设备 ' + activeDevId() + '）', 'err');
                     pendingCmd = null;
                 }
             }, 6000);
@@ -741,9 +752,12 @@
             const el = document.getElementById('devState');
             const env = document.getElementById('envState');
             const now = new Date().toLocaleTimeString('zh-CN', { hour12: false });
+            // 用设备自报的设备号核对身份（ready 心跳带 id）；没有则回退到下发用的 deviceId
+            if (a.id) readyDevId = a.id;
+            const tail = devTail(activeDevId());
             // 仅在没等待灯控 ACK 时把状态行刷成"已就绪"，避免覆盖"等待回执"
             if (el && !pendingCmd) {
-                el.textContent = '设备已就绪 · 在线（心跳 ' + now + '）';
+                el.textContent = '设备已就绪 · 在线（' + tail + ' · 心跳 ' + now + '）';
                 el.style.color = stateColorByLed(currentColor);
             }
             if (env) {
